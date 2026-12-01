@@ -56,6 +56,15 @@ def validate(d):
         ids.add(i)
         item={"id":i,"agency":choice(x["agency"],["IRS","NYS"]),"entity":choice(x["entity"],["Business","Personal","Other"]),"type":string(x["type"],120),"period":string(x["period"],100),"balance":money(x["balance"],True),"asOf":day(x["asOf"]),"verification":choice(x["verification"],["Unverified","Estimated","Verified"]),"filing":choice(x["filing"],["Unknown","Not filed","Filed","Not applicable"]),"due":day(x["due"]),"notes":string(x["notes"],2000),"source":string(x["source"],250)}
         item["referenceAmount"]=money(x.get("referenceAmount"),True)
+        for field,limit in [("accountName",100),("accountHint",100),("formNumber",50),("noticeRef",120),("filingRef",120),("planStatus",80),("nextAction",500),("jurisdiction",120),("evidence",500),("overlapNote",500)]:
+            item[field]=string(x.get(field,""),limit)
+        for field in ("filedOn","reviewOn"):
+            item[field]=day(x.get(field,""))
+        for field in ("principal","penalty","interest","installment"):
+            item[field]=money(x.get(field),True)
+        item["accountConfidence"]=choice(x.get("accountConfidence","Needs verification"),["Needs verification","Confirmed"])
+        item["priority"]=choice(x.get("priority","Auto"),["Auto","High","Normal","Low"])
+        item["recordKind"]=choice(x.get("recordKind",""),["","Return / period","Bill / assessment","Installment agreement","Account review","Historical reference"])
         if not item["type"].strip() or not item["period"].strip():raise ValueError("Type and period required")
         if item["balance"] is not None and not item["asOf"]:raise ValueError("Balance date required")
         if item["balance"] is None and item["verification"]=="Verified":raise ValueError("Verified balance required")
