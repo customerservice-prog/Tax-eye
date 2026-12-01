@@ -55,6 +55,7 @@ def validate(d):
         if not i or i in ids:raise ValueError("Duplicate record")
         ids.add(i)
         item={"id":i,"agency":choice(x["agency"],["IRS","NYS"]),"entity":choice(x["entity"],["Business","Personal","Other"]),"type":string(x["type"],120),"period":string(x["period"],100),"balance":money(x["balance"],True),"asOf":day(x["asOf"]),"verification":choice(x["verification"],["Unverified","Estimated","Verified"]),"filing":choice(x["filing"],["Unknown","Not filed","Filed","Not applicable"]),"due":day(x["due"]),"notes":string(x["notes"],2000),"source":string(x["source"],250)}
+        item["referenceAmount"]=money(x.get("referenceAmount"),True)
         if not item["type"].strip() or not item["period"].strip():raise ValueError("Type and period required")
         if item["balance"] is not None and not item["asOf"]:raise ValueError("Balance date required")
         if item["balance"] is None and item["verification"]=="Verified":raise ValueError("Verified balance required")
@@ -161,4 +162,15 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__=="__main__":
     if LOCAL:DATA.mkdir(parents=True,exist_ok=True)
+    # One-time private initialization. Never overwrite an existing workspace.
+    raw=os.environ.get("INITIAL_RECORDS","")
+    if raw:
+        with LOCK:
+            old=read()
+            if old["revision"]==0 and not old["items"] and not old["payments"]:
+                seeded=validate(json.loads(raw))
+                seeded["revision"]=1
+                write(seeded)
+                assert read()==seeded
+                print("Initial workspace records saved and read back successfully.",flush=True)
     ThreadingHTTPServer(("0.0.0.0",PORT),Handler).serve_forever()
