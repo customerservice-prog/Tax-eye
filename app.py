@@ -54,7 +54,7 @@ def validate(d):
         i=string(x["id"],80)
         if not i or i in ids:raise ValueError("Duplicate record")
         ids.add(i)
-        item={"id":i,"agency":choice(x["agency"],["IRS","NYS"]),"entity":choice(x["entity"],["Business","Personal","Other"]),"type":string(x["type"],120),"period":string(x["period"],100),"balance":money(x["balance"],True),"asOf":day(x["asOf"]),"verification":choice(x["verification"],["Unverified","Estimated","Verified"]),"filing":choice(x["filing"],["Unknown","Not filed","Filed","Not applicable"]),"due":day(x["due"]),"notes":string(x["notes"],2000),"source":string(x["source"],250)}
+        item={"id":i,"agency":choice(x["agency"],["IRS","NYS"]),"entity":choice(x["entity"],["Business","Personal","Other"]),"type":string(x["type"],120),"period":string(x["period"],100),"balance":money(x["balance"],True),"asOf":day(x["asOf"]),"verification":choice(x["verification"],["Unverified","Estimated","Verified"]),"filing":choice(x["filing"],["Unknown","Not filed","Filed","Reported received","Not applicable"]),"due":day(x["due"]),"notes":string(x["notes"],2000),"source":string(x["source"],250)}
         item["referenceAmount"]=money(x.get("referenceAmount"),True)
         for field,limit in [("accountName",100),("accountHint",100),("formNumber",50),("noticeRef",120),("filingRef",120),("planStatus",80),("nextAction",500),("jurisdiction",120),("evidence",500),("overlapNote",500)]:
             item[field]=string(x.get(field,""),limit)
@@ -75,7 +75,7 @@ def validate(d):
         i=string(x["id"],80)
         if not i or i in pids or x["item"] not in ids:raise ValueError("Invalid payment reference")
         pids.add(i)
-        p={"id":i,"item":x["item"],"amount":money(x["amount"]),"date":day(x["date"],False),"status":choice(x["status"],["Pending","Confirmed","Reversed"]),"reference":string(x["reference"],250)}
+        p={"id":i,"item":x["item"],"amount":money(x["amount"]),"date":day(x["date"],False),"status":choice(x["status"],["Pending","Confirmed","Reversed","Unverified"]),"reference":string(x["reference"],250)}
         if p["amount"]<=0:raise ValueError("Payment must be positive")
         payments.append(p)
     p=d["plan"]
@@ -200,10 +200,22 @@ if __name__=="__main__":
                             existing=current[key].get(field)
                             if existing is None or existing=="" or (field=="priority" and existing=="Auto"):
                                 current[key][field]=value
+                # Conditional corrections respect any subsequent user edits.
+                for key,changes in patch.get("replaceIf",{}).items():
+                    if key in current:
+                        record=current[key]
+                        for change in changes:
+                            if all(record.get(k)==v for k,v in change.get("where",{}).items()) and record.get(change["field"])==change["expected"]:
+                                record[change["field"]]=change["value"]
                 for item in patch.get("add",[]):
                     if item["id"] not in current:
                         old["items"].append(item)
                         current[item["id"]]=item
+                existing_payments={p["id"] for p in old["payments"]}
+                for payment in patch.get("addPayments",[]):
+                    if payment["id"] not in existing_payments and payment["item"] in current:
+                        old["payments"].append(payment)
+                        existing_payments.add(payment["id"])
                 result=validate(old)
                 result["revision"]=old["revision"]+1
                 result["appliedImports"]=applied+[tag]
