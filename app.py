@@ -164,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 old=read()
                 if raw.get("revision")!=old["revision"]:return self.j(409,{"error":"Records changed in another tab. Reload before editing."})
-                d["revision"]=old["revision"]+1;write(d)
+                d["revision"]=old["revision"]+1;d["appliedImports"]=old.get("appliedImports",[]);write(d)
             return self.j(200,d)
         except (ValueError,KeyError,TypeError,OverflowError):return self.j(400,{"error":"Invalid record. Review amounts, dates, and required fields."})
         except Exception:return self.j(500,{"error":"Could not save. Existing data was not intentionally overwritten."})
@@ -182,4 +182,32 @@ if __name__=="__main__":
                 write(seeded)
                 assert read()==seeded
                 print("Initial workspace records saved and read back successfully.",flush=True)
+    # Private, idempotent enrichment of the existing workspace, never shipped in source.
+    raw_patch=os.environ.get("PRIVATE_ENRICHMENT","")
+    if raw_patch:
+        with LOCK:
+            patch=json.loads(raw_patch)
+            old=read()
+            tag=string(patch["id"],120)
+            applied=old.get("appliedImports",[])
+            if tag not in applied:
+                if old["revision"]==0 or not old["items"]:
+                    raise RuntimeError("Existing workspace required before enrichment")
+                current={i["id"]:i for i in old["items"]}
+                for key,fields in patch.get("updates",{}).items():
+                    if key in current:
+                        for field,value in fields.items():
+                            existing=current[key].get(field)
+                            if existing is None or existing=="" or (field=="priority" and existing=="Auto"):
+                                current[key][field]=value
+                for item in patch.get("add",[]):
+                    if item["id"] not in current:
+                        old["items"].append(item)
+                        current[item["id"]]=item
+                result=validate(old)
+                result["revision"]=old["revision"]+1
+                result["appliedImports"]=applied+[tag]
+                write(result)
+                assert read()==result
+                print("Private historical enrichment saved and read back successfully.",flush=True)
     ThreadingHTTPServer(("0.0.0.0",PORT),Handler).serve_forever()
