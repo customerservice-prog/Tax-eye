@@ -1,4 +1,4 @@
-import os, json, time, hmac, hashlib, secrets, threading, tempfile
+import os, json, time, hmac, hashlib, secrets, threading, tempfile, subprocess
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
@@ -56,6 +56,16 @@ def validate(d):
         ids.add(i)
         item={"id":i,"agency":choice(x["agency"],["IRS","NYS"]),"entity":choice(x["entity"],["Business","Personal","Other"]),"type":string(x["type"],120),"period":string(x["period"],100),"balance":money(x["balance"],True),"asOf":day(x["asOf"]),"verification":choice(x["verification"],["Unverified","Estimated","Verified"]),"filing":choice(x["filing"],["Unknown","Not filed","Filed","Reported received","Not applicable"]),"due":day(x["due"]),"notes":string(x["notes"],2000),"source":string(x["source"],250)}
         item["referenceAmount"]=money(x.get("referenceAmount"),True)
+        import_groups={"ny-business-sales":("NYS","Business"),"ny-legacy-sales":("NYS","Personal"),"ny-personal":("NYS","Personal"),"ny-business-other":("NYS","Business"),"irs-personal":("IRS","Personal"),"irs-business":("IRS","Business")}
+        item["importGroup"]=choice(x.get("importGroup",""),["",*import_groups])
+        if item["importGroup"] and (item["agency"],item["entity"])!=import_groups[item["importGroup"]]:
+            raise ValueError("Imported account identity mismatch")
+        item["importKind"]=choice(x.get("importKind",""),["","Account total","Assessment reference","Filing history","Payment ledger"])
+        for field,limit in [("importKey",250),("sourceHash",64),("sourceLine",600),("importFileName",160)]:
+            item[field]=string(x.get(field,""),limit)
+        item["importedOn"]=day(x.get("importedOn",""))
+        if item["importKind"]=="Account total" and (not item["importGroup"] or item["balance"] is None or not item["asOf"] or not item["sourceLine"] or not item["sourceHash"]):
+            raise ValueError("Account total requires a dated source")
         for field,limit in [("accountName",100),("accountHint",100),("formNumber",50),("noticeRef",120),("filingRef",120),("planStatus",80),("nextAction",500),("jurisdiction",120),("evidence",500),("overlapNote",500)]:
             item[field]=string(x.get(field,""),limit)
         for field in ("filedOn","reviewOn"):
@@ -64,7 +74,7 @@ def validate(d):
             item[field]=money(x.get(field),True)
         item["accountConfidence"]=choice(x.get("accountConfidence","Needs verification"),["Needs verification","Confirmed"])
         item["priority"]=choice(x.get("priority","Auto"),["Auto","High","Normal","Low"])
-        item["recordKind"]=choice(x.get("recordKind",""),["","Return / period","Bill / assessment","Installment agreement","Account review","Historical reference"])
+        item["recordKind"]=choice(x.get("recordKind",""),["","Return / period","Bill / assessment","Installment agreement","Account review","Historical reference","Account snapshot"])
         if not item["type"].strip() or not item["period"].strip():raise ValueError("Type and period required")
         if item["balance"] is not None and not item["asOf"]:raise ValueError("Balance date required")
         if item["balance"] is None and item["verification"]=="Verified":raise ValueError("Verified balance required")
@@ -76,6 +86,11 @@ def validate(d):
         if not i or i in pids or x["item"] not in ids:raise ValueError("Invalid payment reference")
         pids.add(i)
         p={"id":i,"item":x["item"],"amount":money(x["amount"]),"date":day(x["date"],False),"status":choice(x["status"],["Pending","Confirmed","Reversed","Unverified"]),"reference":string(x["reference"],250)}
+        if type(x.get("deduct",True)) is not bool:raise ValueError("Invalid payment deduction flag")
+        p["deduct"]=x.get("deduct",True)
+        for field,limit in [("importKey",250),("sourceHash",64),("sourceLine",600),("importFileName",160)]:
+            p[field]=string(x.get(field,""),limit)
+        p["importedOn"]=day(x.get("importedOn",""))
         if p["amount"]<=0:raise ValueError("Payment must be positive")
         payments.append(p)
     p=d["plan"]
@@ -145,6 +160,25 @@ class Handler(BaseHTTPRequestHandler):
         cookieflags="; Path=/; HttpOnly; SameSite=Strict"+("" if LOCAL else "; Secure")
         if p=="/logout":
             return self.send(303,extra={"Location":"/","Set-Cookie":"taxeye=; Max-Age=0"+cookieflags})
+        if p=="/api/extract":
+            if not self.is_auth():return self.j(401,{"error":"Sign in required"})
+            if self.headers.get("X-Tax-Eye")!="1" or self.headers.get("Content-Type","").split(";")[0]!="application/pdf":return self.j(403,{"error":"Invalid request"})
+            try:
+                raw=self.get_body(8_000_000)
+                if not raw.startswith(b"%PDF-"):return self.j(400,{"error":"Choose a valid PDF file."})
+                with tempfile.TemporaryDirectory(prefix="taxeye-import-") as tmp:
+                    path=Path(tmp)/"statement.pdf";path.write_bytes(raw)
+                    info=subprocess.run(["pdfinfo",str(path)],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=8,check=True)
+                    pages=next((int(line.split(b":",1)[1].strip()) for line in info.stdout.splitlines() if line.startswith(b"Pages:")),0)
+                    if not 1<=pages<=40:return self.j(400,{"error":"Import a PDF with 1–40 pages at a time. Split larger statements locally."})
+                    dest=Path(tmp)/"statement.txt"
+                    subprocess.run(["pdftotext","-layout","-enc","UTF-8",str(path),str(dest)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=12,check=True)
+                    if not dest.exists() or dest.stat().st_size>700_000:return self.j(400,{"error":"Extracted text exceeds the import limit."})
+                    content=dest.read_text(encoding="utf-8",errors="replace").strip()
+                    if not content:return self.j(422,{"error":"This PDF has no selectable text. Copy the relevant rows from the portal or use a text-based PDF."})
+                return self.j(200,{"text":content,"pages":pages,"sha256":hashlib.sha256(raw).hexdigest()})
+            except (ValueError,subprocess.SubprocessError,OSError,StopIteration):
+                return self.j(422,{"error":"Could not read this PDF. Try an unlocked, text-based statement or paste the portal table."})
         if p!="/login":return self.send(404)
         try:
             pw=parse_qs(self.get_body(4096).decode()).get("password",[""])[0]
